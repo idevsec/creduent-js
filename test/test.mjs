@@ -513,6 +513,20 @@ describe("Path Traversal & Owner Scheme Hardening", () => {
             globalThis.fetch = origFetch;
         }
     });
+
+    test("verify accepts valid optional protocol hint (mcp)", async () => {
+        const { doc } = buildSignedV2Doc({ protocol: "mcp" });
+        const res = await verify(doc);
+        assert.equal(res.valid, true);
+        assert.equal(res.protocol, "mcp");
+    });
+
+    test("verify rejects invalid protocol hint", async () => {
+        const { doc } = buildSignedV2Doc({ protocol: "ftp" });
+        const res = await verify(doc);
+        assert.equal(res.valid, false);
+        assert.match(res.reason || "", /Invalid protocol/i);
+    });
 });
 
 

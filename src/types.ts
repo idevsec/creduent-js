@@ -28,6 +28,16 @@ export interface KeyRecord {
     revoked_at?: string;
 }
 
+export type AgentProtocol = "mcp" | "a2a" | "openapi" | "grpc" | "ws";
+
+export const VALID_AGENT_PROTOCOLS: readonly AgentProtocol[] = [
+    "mcp",
+    "a2a",
+    "openapi",
+    "grpc",
+    "ws",
+] as const;
+
 export interface AgentDocument {
     version: string;
     agent_id: string;
@@ -37,6 +47,7 @@ export interface AgentDocument {
     endpoint?: string;
     capabilities?: string[];
     issued_at?: string;
+    protocol?: AgentProtocol;
     signature?: string;
     [key: string]: any;
 }
@@ -45,6 +56,7 @@ export interface VerifyResult {
     valid: boolean;
     agent_id?: string;
     dnssec_verified?: boolean;
+    protocol?: AgentProtocol;
     reason?: string;
     document?: AgentDocument;
 }

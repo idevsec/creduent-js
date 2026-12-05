@@ -1,4 +1,4 @@
-import { AgentDocument, VerifyResult, KeyRecord } from "./types.js";
+import { AgentDocument, AgentProtocol, VerifyResult, KeyRecord, VALID_AGENT_PROTOCOLS } from "./types.js";
 import { canonicalize, verifySignature } from "./crypto.js";
 
 const DEFAULT_REGISTRY_URL = "https://creduent.idevsec.com";
@@ -189,6 +189,16 @@ export async function verify(target: string | AgentDocument, useCache: boolean =
         return { valid: false, reason: `Invalid owner scheme: '${owner}'. Owner must start with 'mailto:' or 'https://'`, document: doc };
     }
 
+    if (doc.protocol !== undefined) {
+        if (typeof doc.protocol !== "string" || !VALID_AGENT_PROTOCOLS.includes(doc.protocol as AgentProtocol)) {
+            return {
+                valid: false,
+                reason: `Invalid protocol: '${String(doc.protocol)}'. Must be one of: ${VALID_AGENT_PROTOCOLS.join(", ")}`,
+                document: doc,
+            };
+        }
+    }
+
     const signature = doc.signature;
     if (!signature) {
         return { valid: false, reason: "No signature present", document: doc };
@@ -231,6 +241,7 @@ export async function verify(target: string | AgentDocument, useCache: boolean =
                 valid: true,
                 agent_id: doc.version === "2.0" ? doc.identity?.agent_id : doc.agent_id,
                 dnssec_verified: dnssecVerified,
+                ...(doc.protocol !== undefined ? { protocol: doc.protocol as AgentProtocol } : {}),
                 document: doc,
             };
         }
