@@ -741,6 +741,43 @@ describe("Path Traversal & Owner Scheme Hardening", () => {
         assert.equal(resBad.valid, false);
         assert.match(resBad.reason || "", /Invalid expires_at/i);
     });
+
+    test("resolveTarget blocks SSRF private/metadata IPs and verify rejects cross-namespace spoofing", async () => {
+        await assert.rejects(() => resolveTarget("https://169.254.169.254/latest/meta-data", false), /SSRF Blocked/i);
+        await assert.rejects(() => resolveTarget("https://10.0.0.1/.well-known/creduent.json", false), /SSRF Blocked/i);
+
+        const pair = generateEd25519Pair();
+        const pub = `ed25519:${rawPublicKeyBase64(pair.publicKey)}`;
+        const spoofPayload = {
+            version: "2.0",
+            identity: {
+                agent_id: "creduent://victim.com/admin",
+                owner: "mailto:sec@victim.com",
+                keys: [{ public_key: pub, status: "active" }],
+                endpoint: "https://victim.com",
+            },
+            policy: { capabilities: ["admin"] },
+        };
+        const spoofDoc = {
+            ...spoofPayload,
+            signature: signData(pair.privateKey, canonicalize(spoofPayload)),
+        };
+
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = async (url) => {
+            if (String(url).includes("/attest/")) {
+                return new Response(JSON.stringify({ domain: "attacker.com" }), { status: 200 });
+            }
+            return new Response(JSON.stringify(spoofDoc), { status: 200 });
+        };
+        try {
+            const res = await verify("creduent://attacker.com/bot", false);
+            assert.equal(res.valid, false);
+            assert.match(res.reason || "", /Cross-Namespace Spoofing Detected/i);
+        } finally {
+            globalThis.fetch = origFetch;
+        }
+    });
 });
 
 

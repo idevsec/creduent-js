@@ -56,6 +56,39 @@ export async function verifyDnssec(domain: string): Promise<boolean> {
 /**
  * Resolves an agent:// URI, http(s) URL, or domain to a well-known agent.json
  */
+function assertSafeTargetUrl(rawUrl: string, allowLocalhost: boolean): void {
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        throw new Error(`Invalid URL: ${rawUrl}`);
+    }
+    if (parsed.protocol !== "https:" && !(allowLocalhost && parsed.protocol === "http:")) {
+        throw new Error(`SSRF Blocked: Disallowed protocol '${parsed.protocol}'`);
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    const isLocalhost = host === "localhost" || host === "127.0.0.1" || host === "::1";
+    if (isLocalhost) {
+        if (!allowLocalhost) {
+            throw new Error(`SSRF Blocked: Loopback host '${host}' is not allowed`);
+        }
+        return;
+    }
+    if (
+        host === "0.0.0.0" ||
+        host.startsWith("10.") ||
+        host.startsWith("192.168.") ||
+        host.startsWith("169.254.") ||
+        host.startsWith("127.") ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+        host.startsWith("fc") ||
+        host.startsWith("fd") ||
+        host.startsWith("fe80:")
+    ) {
+        throw new Error(`SSRF Blocked: Private or link-local address '${host}' is not allowed`);
+    }
+}
+
 export async function resolveTarget(target: string, useCache: boolean = true): Promise<AgentDocument> {
     if (target.includes("../") || target.includes("..\\") || target.includes("/./") || target.includes("\\.\\")) {
         throw new Error("Path traversal or relative path sequence detected in target URI.");
@@ -88,17 +121,32 @@ export async function resolveTarget(target: string, useCache: boolean = true): P
                 const attestation = await res.json();
                 const domain = attestation.domain;
                 if (domain) {
-                    const scheme = domain.includes("localhost") || domain.includes("127.0.0.1") ? "http" : "https";
+                    const allowLocal = domain.includes("localhost") || domain.includes("127.0.0.1");
+                    const scheme = allowLocal ? "http" : "https";
                     url = `${scheme}://${domain}/.well-known/${wellKnownFile}`;
+                    assertSafeTargetUrl(url, allowLocal);
 
-                    let finalRes = await fetch(url);
+                    let finalRes = await fetch(url, { redirect: "error" });
                     if (finalRes.status === 404 && url.endsWith("/.well-known/creduent.json")) {
-                        finalRes = await fetch(url.slice(0, -"creduent.json".length) + "agent.json");
+                        const fallbackUrl = url.slice(0, -"creduent.json".length) + "agent.json";
+                        assertSafeTargetUrl(fallbackUrl, allowLocal);
+                        finalRes = await fetch(fallbackUrl, { redirect: "error" });
                     }
                     if (finalRes.ok) {
                         const doc = (await finalRes.json()) as AgentDocument;
                         if (useCache) {
-                            verificationCache.set(target, { doc, expiry: Date.now() + VERIFICATION_CACHE_TTL_MS });
+                            const cc = finalRes.headers ? finalRes.headers.get("Cache-Control") || "" : "";
+                            if (!cc.includes("no-cache") && !cc.includes("no-store")) {
+                                let ttlMs = VERIFICATION_CACHE_TTL_MS;
+                                const match = cc.match(/max-age=(\d+)/i);
+                                if (match) {
+                                    const parsedSec = parseInt(match[1], 10);
+                                    if (!isNaN(parsedSec)) {
+                                        ttlMs = Math.max(60, Math.min(86400, parsedSec)) * 1000;
+                                    }
+                                }
+                                verificationCache.set(target, { doc, expiry: Date.now() + ttlMs });
+                            }
                         }
                         return doc;
                     }
@@ -115,9 +163,13 @@ export async function resolveTarget(target: string, useCache: boolean = true): P
         url = `https://${target}/.well-known/creduent.json`;
     }
 
-    let res = await fetch(url);
+    const allowLocal = url.includes("localhost") || url.includes("127.0.0.1");
+    assertSafeTargetUrl(url, allowLocal);
+    let res = await fetch(url, { redirect: "error" });
     if (res.status === 404 && url.endsWith("/.well-known/creduent.json")) {
-        res = await fetch(url.slice(0, -"creduent.json".length) + "agent.json");
+        const fallbackUrl = url.slice(0, -"creduent.json".length) + "agent.json";
+        assertSafeTargetUrl(fallbackUrl, allowLocal);
+        res = await fetch(fallbackUrl, { redirect: "error" });
     }
     if (!res.ok) {
         throw new Error(`Failed to fetch creduent.json: ${res.statusText}`);
@@ -199,6 +251,17 @@ export async function verify(target: string | AgentDocument, useCache: boolean =
         }
     }
 
+    const resolvedAgentId = doc.version === "2.0" ? doc.identity?.agent_id : doc.agent_id;
+    if (typeof target === "string" && (target.startsWith("creduent://") || target.startsWith("agent://"))) {
+        if (resolvedAgentId !== target) {
+            return {
+                valid: false,
+                reason: `Cross-Namespace Spoofing Detected: Document claims agent_id '${resolvedAgentId}' but target was '${target}'`,
+                document: doc,
+            };
+        }
+    }
+
     const nextKeyHash = doc.version === "2.0" ? (doc.identity?.next_key_hash ?? doc.next_key_hash) : doc.next_key_hash;
     if (nextKeyHash !== undefined) {
         if (typeof nextKeyHash !== "string" || !/^sha256:[a-f0-9]{64}$/.test(nextKeyHash)) {
@@ -216,7 +279,6 @@ export async function verify(target: string | AgentDocument, useCache: boolean =
             return {
                 valid: false,
                 reason: "Invalid tool_schema_hash format: expected 'sha256:<64-lowercase-hex>'",
->>>>>>> acd4ee9 (feat(security): add next_key_hash pre-rotation, tool_schema_hash pinning, and evaluateAdmission)
                 document: doc,
             };
         }
