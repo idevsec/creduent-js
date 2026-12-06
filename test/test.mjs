@@ -700,6 +700,47 @@ describe("Path Traversal & Owner Scheme Hardening", () => {
         assert.equal(denyRes.decision, "deny");
         assert.equal(denyRes.identity_valid, false);
     });
+
+    test("verify rejects expired or malformed key expires_at (fail-closed parity with Python SDK)", async () => {
+        const pair = generateEd25519Pair();
+        const pub = `ed25519:${rawPublicKeyBase64(pair.publicKey)}`;
+
+        const expiredPayload = {
+            version: "2.0",
+            identity: {
+                agent_id: "creduent://example/expired-key",
+                owner: "mailto:sec@example.com",
+                keys: [{ public_key: pub, status: "active", expires_at: "2020-01-01T00:00:00Z" }],
+                endpoint: "https://example.com",
+            },
+            policy: { capabilities: ["verify"] },
+        };
+        const expiredDoc = {
+            ...expiredPayload,
+            signature: signData(pair.privateKey, canonicalize(expiredPayload)),
+        };
+        const resExpired = await verify(expiredDoc);
+        assert.equal(resExpired.valid, false);
+        assert.match(resExpired.reason || "", /expired/i);
+
+        const badDatePayload = {
+            version: "2.0",
+            identity: {
+                agent_id: "creduent://example/bad-expiry",
+                owner: "mailto:sec@example.com",
+                keys: [{ public_key: pub, status: "active", expires_at: "not-a-date" }],
+                endpoint: "https://example.com",
+            },
+            policy: { capabilities: ["verify"] },
+        };
+        const badDateDoc = {
+            ...badDatePayload,
+            signature: signData(pair.privateKey, canonicalize(badDatePayload)),
+        };
+        const resBad = await verify(badDateDoc);
+        assert.equal(resBad.valid, false);
+        assert.match(resBad.reason || "", /Invalid expires_at/i);
+    });
 });
 
 

@@ -227,26 +227,44 @@ export async function verify(target: string | AgentDocument, useCache: boolean =
         return { valid: false, reason: "No signature present", document: doc };
     }
 
-    // Collect all active public keys
+    // Collect all active, non-expired public keys (fail-closed on invalid/past expires_at)
     const keys: string[] = [];
+    let keyExpiryReason: string | undefined;
+    const nowMs = Date.now();
+    const considerKeyRecord = (keyRec: KeyRecord) => {
+        if (keyRec?.status !== "active" || !keyRec.public_key) return;
+        if (keyRec.expires_at !== undefined) {
+            const expMs = Date.parse(keyRec.expires_at);
+            if (Number.isNaN(expMs)) {
+                keyExpiryReason = "Invalid expires_at format on active key";
+                return;
+            }
+            if (expMs < nowMs) {
+                keyExpiryReason = "Active key has expired";
+                return;
+            }
+        }
+        keys.push(keyRec.public_key);
+    };
+
     if (doc.version === "2.0") {
         const identityKeys = doc.identity?.keys;
         if (Array.isArray(identityKeys)) {
             for (const keyRec of identityKeys) {
-                if (keyRec.status === "active") keys.push(keyRec.public_key);
+                considerKeyRecord(keyRec);
             }
         }
     } else {
         if (doc.public_key) keys.push(doc.public_key);
         if (Array.isArray(doc.keys)) {
             for (const keyRec of doc.keys as KeyRecord[]) {
-                if (keyRec.status === "active") keys.push(keyRec.public_key);
+                considerKeyRecord(keyRec);
             }
         }
     }
 
     if (keys.length === 0) {
-        return { valid: false, reason: "No active public keys found", document: doc };
+        return { valid: false, reason: keyExpiryReason || "No active public keys found", document: doc };
     }
 
     // Remove signature and canonicalize the payload
